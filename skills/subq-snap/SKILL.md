@@ -11,6 +11,7 @@ Use Snap for structured judgments about supplied state and optional images. Use 
 
 - Send `POST https://api.subq.ai/v1/systemone` with JSON and `Authorization: Bearer $SUBQ_API_KEY`.
 - Use `subq-snap-1.3` as the versioned model ID. The `subq-snap-latest` alias follows the newest release.
+- Check `GET https://api.subq.ai/v1/models` when the key's model access is unknown. Use an ID listed for that key; if a model request returns `403`, check the list and retry only with an allowed Snap ID, or report that the key has no Snap access.
 - Send `model`, `state` (a string, object, or array), and `questions` (an object with 1–256 named questions). Each question specifies `type` and `instructions`.
 
 Choose a question type based on the output the application needs:
@@ -63,6 +64,6 @@ Ask one narrow judgment per question. Group related questions about the same sta
 
 The question answer is returned under its name in `answers`; read the field matching the selected type (`noul`, `choice`, or `score`) and its confidence/probabilities where provided. Do not treat probabilities as calibrated without validation on the application's data.
 
-Use `SUBQ_API_KEY` from the environment. Never put credentials in prompts, source, logs, or committed configuration. Retry `429` and `5xx` with backoff. Correct `400` and `422` requests before retrying.
+Use `SUBQ_API_KEY` from the environment. Never put credentials in prompts, source, logs, or committed configuration. Retry `429` and `5xx` with backoff. Correct `400` and `422` requests before retrying; a `403` means the key cannot use the requested model.
 
 For this example and its request guidance, see [Make a decision](https://docs.subq.ai/using-the-api/make-a-decision/). For request limits, image input, full response shape, and current model availability, consult [Decisions API](https://docs.subq.ai/endpoints/decisions-api/) and [Models](https://docs.subq.ai/using-the-api/models/).
