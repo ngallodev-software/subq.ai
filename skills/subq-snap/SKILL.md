@@ -14,6 +14,20 @@ Use Snap for structured judgments about supplied state and optional images. Use 
 - Check `GET https://api.subq.ai/v1/models` when the key's model access is unknown. Use an ID listed for that key; if a model request returns `403`, check the list and retry only with an allowed Snap ID, or report that the key has no Snap access.
 - Send `model`, `state` (a string, object, or array), and `questions` (an object with 1–256 named questions). Each question specifies `type` and `instructions`.
 
+## Use the bundled client
+
+Use `scripts/subq_snap.py` instead of constructing HTTP requests by hand. It reads `SUBQ_API_KEY` from the environment, validates question structures, prints the request and response with credentials omitted, and reports the model answers.
+
+For CLI use, select the matching JSON template and provide the state as text or a UTF-8 file. For example, from the Bob Vance support-ticket sample:
+
+```sh
+python3 "$HOME/.agents/skills/subq-snap/scripts/subq_snap.py" \
+  --template "$HOME/.agents/skills/subq-snap/templates/choice.json" \
+  --state-file "$HOME/.agents/skills/subq-snap/examples/bob-vance-ticket.txt"
+```
+
+Use `templates/noul.json`, `templates/choice.json`, or `templates/score.json` for each question type. `--state-json-file` accepts structured object/array state, and `--list-models` prints model IDs available to the current key. The module exposes `ask_noul(state, instructions, true_criteria=..., false_criteria=...)`, `ask_choice(state, instructions, criteria)`, and `ask_score(state, instructions, criteria)`; use `decide(state, questions)` when one request needs multiple named questions.
+
 Choose a question type based on the output the application needs:
 
 - For `noul`, optionally describe both outcomes in `criteria.true` and `criteria.false`. The result is the probability of yes from 0 to 1.

@@ -1,0 +1,34 @@
+{
+  "model": "subq-snap-latest",
+  "questions": {
+    "which_queue_should_this_ticket_go": {
+      "type": "choice",
+      "instructions": "Which queue should this ticket go to?",
+      "criteria": {
+        "billing": "Charges, refunds, invoices, plans",
+        "bug": "Something in the product is broken",
+        "how_to": "Question about using the product",
+        "account_access": "Login, suspension, permissions"
+      }
+    },
+    "how_urgent_is_it": {
+      "type": "choice",
+      "instructions": "How urgent is it?",
+      "criteria": {
+        "p1": "Blocking a team now; respond within the hour",
+        "p2": "Degraded but working; respond today",
+        "p3": "No time pressure"
+      }
+    },
+    "what_is_the_customer_s_sentiment": {
+      "type": "choice",
+      "instructions": "What is the customer's sentiment?",
+      "criteria": {
+        "positive": "Positive",
+        "neutral": "Neutral",
+        "frustrated": "Annoyed but still engaged",
+        "at_risk": "Signals they might leave"
+      }
+    }
+  }
+}

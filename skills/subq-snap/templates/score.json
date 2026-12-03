@@ -1,0 +1,14 @@
+{
+  "model": "subq-snap-latest",
+  "questions": {
+    "urgency": {
+      "type": "score",
+      "instructions": "How soon should someone respond to this ticket?",
+      "criteria": [
+        "No time pressure",
+        "Respond today",
+        "Respond within the hour"
+      ]
+    }
+  }
+}

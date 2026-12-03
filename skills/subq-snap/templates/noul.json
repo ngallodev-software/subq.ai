@@ -1,0 +1,13 @@
+{
+  "model": "subq-snap-latest",
+  "questions": {
+    "needs_billing_handoff": {
+      "type": "noul",
+      "instructions": "Does this ticket need immediate billing and account-access handoff?",
+      "criteria": {
+        "true": "The customer reports duplicate charges and cannot access the account.",
+        "false": "The customer has a routine billing question and can access the account."
+      }
+    }
+  }
+}
