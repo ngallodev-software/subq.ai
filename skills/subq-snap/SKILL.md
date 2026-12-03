@@ -5,20 +5,59 @@ description: Use SubQ Snap for API-backed yes/no, classification, routing, or ra
 
 # SubQ Snap
 
-Use this skill when a coding task needs a structured judgment over supplied text or images. Snap answers decisions; it is not the text-generation model.
+Use Snap for structured judgments about supplied state and optional images. Use SubQ Savant for generated text.
 
 ## API
 
-- Base endpoint: `POST https://api.subq.ai/v1/systemone`
-- Model: `subq-snap-1.2` (versioned ID)
-- Authentication: `Authorization: Bearer $SUBQ_API_KEY`
-- Request fields include `model`, `state`, and named `questions`.
+- Send `POST https://api.subq.ai/v1/systemone` with JSON and `Authorization: Bearer $SUBQ_API_KEY`.
+- Use `subq-snap-1.3` as the versioned model ID. The `subq-snap-latest` alias follows the newest release.
+- Send `model`, `state` (a string, object, or array), and `questions` (an object with 1–256 named questions). Each question specifies `type` and `instructions`.
 
 Choose a question type based on the output the application needs:
 
-- `noul`: yes/no gate with the probability of yes.
-- `choice`: one of 2–255 named options, with probabilities and confidence.
-- `score`: rating over 2–10 ordered levels, with probabilities and confidence.
+- For `noul`, optionally describe both outcomes in `criteria.true` and `criteria.false`. The result is the probability of yes from 0 to 1.
+- For `choice`, send a `criteria` object with 2–10,000 named options. The result includes the selected option, probabilities, and confidence.
+- For `score`, send a `criteria` array with 2–10 ordered levels. The probability-weighted result can fall between levels and comes with a legend, probabilities, and confidence.
+
+## Example: one request with each question type
+
+This official SubQ example uses one patient message as shared `state`, then asks for escalation (`noul`), queue (`choice`), and response time (`score`). Each question supplies its own `instructions` and `criteria`; there is no `answers` field in the request. The question names become keys in the response's `answers` object.
+
+```json
+{
+  "model": "subq-snap-1.3",
+  "state": "Patient with asthma reports a sore throat, fever since yesterday, and shortness of breath walking to the kitchen this morning.",
+  "questions": {
+    "escalate": {
+      "type": "noul",
+      "instructions": "Should a nurse see this chat before the patient books anything?",
+      "criteria": {
+        "true": "Breathing trouble, chest pain, or a flare of a known condition",
+        "false": "Stable symptoms the patient can book for themselves"
+      }
+    },
+    "queue": {
+      "type": "choice",
+      "instructions": "Which team should own this chat?",
+      "criteria": {
+        "nurse_line": "Needs a nurse to assess symptoms today",
+        "primary_care": "Book with the patient's own doctor",
+        "pharmacy": "Refill or medication question only",
+        "front_desk": null
+      }
+    },
+    "acuity": {
+      "type": "score",
+      "instructions": "How soon should someone respond?",
+      "criteria": ["Within a week", "Within a day", "Within an hour"]
+    }
+  }
+}
+```
+
+The documentation's example response contains `answers.escalate.noul: 0.92`, `answers.queue.choice: "nurse_line"`, and `answers.acuity.score: 1.86` (with the score legend, probabilities, and confidence alongside it). Treat these as example outputs, not fixed answers; the model can vary between requests. See [the full response example](https://docs.subq.ai/endpoints/decisions-api/#response).
+
+When using Snap, print the request JSON before sending it and the response JSON after receiving it. Then print a concise `Decision:` line stating the action or result chosen and the answer fields used. Do not print authorization headers, `SUBQ_API_KEY`, or private chain-of-thought.
 
 Ask one narrow judgment per question. Group related questions about the same state in one request, send only relevant state, and provide clear criteria for each answer. Keep deterministic rules in application code. Set confidence thresholds from labeled data and send uncertain or high-impact cases for human review.
 
@@ -26,4 +65,4 @@ The question answer is returned under its name in `answers`; read the field matc
 
 Use `SUBQ_API_KEY` from the environment. Never put credentials in prompts, source, logs, or committed configuration. Retry `429` and `5xx` with backoff. Correct `400` and `422` requests before retrying.
 
-For request limits, image input, full response shape, and current model availability, consult [Make a decision](https://docs.subq.ai/using-the-api/make-a-decision/), [Decisions API](https://docs.subq.ai/endpoints/decisions-api/), and [Models](https://docs.subq.ai/using-the-api/models/).
+For this example and its request guidance, see [Make a decision](https://docs.subq.ai/using-the-api/make-a-decision/). For request limits, image input, full response shape, and current model availability, consult [Decisions API](https://docs.subq.ai/endpoints/decisions-api/) and [Models](https://docs.subq.ai/using-the-api/models/).
