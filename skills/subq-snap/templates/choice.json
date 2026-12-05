@@ -3,12 +3,13 @@
   "questions": {
     "which_queue_should_this_ticket_go": {
       "type": "choice",
-      "instructions": "Which queue should this ticket go to?",
+      "instructions": "Which queue owns the primary issue? Route payment-related lockouts to billing. If no other queue fits, use other.",
       "criteria": {
         "billing": "Charges, refunds, invoices, plans",
         "bug": "Something in the product is broken",
         "how_to": "Question about using the product",
-        "account_access": "Login, suspension, permissions"
+        "account_access": "Login, suspension, or permission issues unrelated to payment",
+        "other": "Insufficient information or outside the listed queues"
       }
     },
     "how_urgent_is_it": {
@@ -16,7 +17,7 @@
       "instructions": "How urgent is it?",
       "criteria": {
         "p1": "Blocking a team now; respond within the hour",
-        "p2": "Degraded but working; respond today",
+        "p2": "Work is degraded or blocked for one person, or the ticket is time-sensitive today",
         "p3": "No time pressure"
       }
     },
@@ -24,10 +25,9 @@
       "type": "choice",
       "instructions": "What is the customer's sentiment?",
       "criteria": {
-        "positive": "Positive",
-        "neutral": "Neutral",
-        "frustrated": "Annoyed but still engaged",
-        "at_risk": "Signals they might leave"
+        "positive": "Expresses satisfaction or appreciation",
+        "neutral": "States facts or asks for help without expressing satisfaction or dissatisfaction",
+        "frustrated": "Expresses dissatisfaction, annoyance, or anger"
       }
     }
   }

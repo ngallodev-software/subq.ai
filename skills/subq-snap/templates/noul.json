@@ -3,10 +3,10 @@
   "questions": {
     "needs_billing_handoff": {
       "type": "noul",
-      "instructions": "Does this ticket need immediate billing and account-access handoff?",
+      "instructions": "Does this ticket require immediate coordination between billing and account access? Answer yes only if both conditions are reported: duplicate charges and loss of account access.",
       "criteria": {
         "true": "The customer reports duplicate charges and cannot access the account.",
-        "false": "The customer has a routine billing question and can access the account."
+        "false": "Either condition is absent or unreported, including a duplicate charge alone or a lockout alone."
       }
     }
   }

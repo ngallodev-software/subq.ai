@@ -1,0 +1,42 @@
+{
+  "model": "subq-snap-latest",
+  "questions": {
+    "needs_billing_handoff": {
+      "type": "noul",
+      "instructions": "Does this ticket require immediate coordination between billing and account access? Answer yes only if both conditions are reported: duplicate charges and loss of account access.",
+      "criteria": {
+        "true": "The customer reports duplicate charges and cannot access the account.",
+        "false": "Either condition is absent or unreported, including a duplicate charge alone or a lockout alone."
+      }
+    },
+    "which_queue_should_this_ticket_go": {
+      "type": "choice",
+      "instructions": "Which queue owns the primary issue? Route payment-related lockouts to billing. If no other queue fits, use other.",
+      "criteria": {
+        "billing": "Charges, refunds, invoices, plans",
+        "bug": "Something in the product is broken",
+        "how_to": "Question about using the product",
+        "account_access": "Login, suspension, or permission issues unrelated to payment",
+        "other": "Insufficient information or outside the listed queues"
+      }
+    },
+    "what_is_the_customer_s_sentiment": {
+      "type": "choice",
+      "instructions": "What is the customer's sentiment?",
+      "criteria": {
+        "positive": "Expresses satisfaction or appreciation",
+        "neutral": "States facts or asks for help without expressing satisfaction or dissatisfaction",
+        "frustrated": "Expresses dissatisfaction, annoyance, or anger"
+      }
+    },
+    "urgency": {
+      "type": "score",
+      "instructions": "How soon should someone respond to this ticket?",
+      "criteria": [
+        "No time pressure",
+        "Respond today",
+        "Respond within the hour"
+      ]
+    }
+  }
+}

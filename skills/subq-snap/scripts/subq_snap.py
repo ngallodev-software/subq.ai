@@ -6,6 +6,8 @@ import json
 import os
 import sys
 import time
+from email.utils import parsedate_to_datetime
+from math import isclose
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -58,68 +60,109 @@ def _validate(state, questions):
         raise ValueError("questions must contain 1–256 named questions")
     for name, question in questions.items():
         _validate_question(name, question)
-    try:
-        json.dumps({"state": state, "questions": questions}, allow_nan=False)
-    except (TypeError, ValueError) as error:
-        raise ValueError("state and questions must contain JSON-compatible values") from error
 
 
 def _probability(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
 
 
-def _print_json(label, value):
-    print(f"{label}:")
-    print(json.dumps(value, indent=2, ensure_ascii=False))
+def _distribution(values, keys):
+    return (
+        isinstance(values, dict)
+        and values.keys() == keys
+        and all(_probability(value) for value in values.values())
+        and isclose(sum(values.values()), 1, abs_tol=0.001)
+    )
 
 
-def _http(method, url, api_key, payload=None, timeout=60):
-    data = None if payload is None else json.dumps(payload, allow_nan=False).encode()
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _trace_json(label, value, api_key):
+    body = json.dumps(value, indent=2)
+    print(f"{label}:\n{body.replace(json.dumps(api_key)[1:-1], '[REDACTED]')}", file=sys.stderr)
+
+
+def _retry_delay(retry_after, attempt):
+    if retry_after:
+        try:
+            delay = int(retry_after)
+        except ValueError:
+            try:
+                delay = parsedate_to_datetime(retry_after).timestamp() - time.time()
+            except (ValueError, OverflowError, OSError):
+                return 2**attempt
+        return min(max(delay, 0), 30)
+    return 2**attempt
+
+
+def _http(method, url, api_key, payload=None, timeout=60, *, trace=False):
+    try:
+        data = None if payload is None else json.dumps(payload, allow_nan=False).encode()
+    except (TypeError, ValueError, RecursionError) as error:
+        raise ValueError("state and questions must contain JSON-compatible values") from error
     headers = {"Authorization": f"Bearer {api_key}"}
     if data is not None:
         headers["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    print(f"{method} {url} (authorization redacted)")
-    if payload is not None:
-        _print_json("Request JSON", payload)
+    opener = urllib.request.build_opener(_NoRedirect())
+    if trace:
+        print(f"{method} {url} (authorization redacted)", file=sys.stderr)
+        if payload is not None:
+            _trace_json("Request JSON", payload, api_key)
     for attempt in range(MAX_RETRIES + 1):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with opener.open(request, timeout=timeout) as response:
                 result = json.loads(response.read())
         except urllib.error.HTTPError as error:
-            try:
-                result = json.loads(error.read())
-            except json.JSONDecodeError:
-                result = {"error": error.reason}
-            if (error.code == 429 or error.code >= 500) and attempt < MAX_RETRIES:
-                delay = min(2**attempt, 8)
-                try:
-                    delay = min(max(float(error.headers.get("Retry-After", delay)), 0), 30)
-                except (TypeError, ValueError):
-                    pass
-                print(f"HTTP {error.code}; retrying in {delay:g}s", file=sys.stderr)
+            with error:
+                if trace:
+                    try:
+                        failure = json.loads(error.read())
+                    except (ValueError, RecursionError):
+                        print(f"HTTP {error.code} returned a non-JSON error body", file=sys.stderr)
+                    else:
+                        _trace_json(f"Response JSON (HTTP {error.code})", failure, api_key)
+            if (error.code == 429 or 500 <= error.code <= 599) and attempt < MAX_RETRIES:
+                delay = _retry_delay(error.headers.get("Retry-After") if error.headers else None, attempt)
+                if trace:
+                    print(f"HTTP {error.code}, retrying in {delay:g}s", file=sys.stderr)
                 time.sleep(delay)
                 continue
-            _print_json(f"Response JSON (HTTP {error.code})", result)
-            detail = result.get("detail", {}) if isinstance(result, dict) else {}
-            message = detail.get("message", str(result))
-            if error.code == 403:
-                message += "; check GET /v1/models for IDs allowed by this key"
-            raise RuntimeError(f"{error.code} {detail.get('error_type', 'http_error')}: {message}") from None
+            hint = {
+                400: "request rejected",
+                401: "check SUBQ_API_KEY",
+                402: "check available credits",
+                403: "check --list-models for Snap IDs allowed by this key",
+                422: "check the model, state, and question criteria",
+            }.get(error.code, "request failed")
+            raise RuntimeError(f"SubQ HTTP {error.code}: {hint}") from None
         except urllib.error.URLError as error:
-            raise RuntimeError(f"SubQ request failed: {error.reason}") from None
-        _print_json("Response JSON", result)
+            raise RuntimeError(f"SubQ connection failed ({type(error.reason).__name__})") from None
+        except (ValueError, RecursionError):
+            raise RuntimeError("SubQ returned an invalid JSON response") from None
+        if trace:
+            _trace_json("Response JSON", result, api_key)
         return result
 
 
-def list_models(api_key=None):
+def list_models(api_key=None, *, trace=False):
     key = api_key or os.environ.get("SUBQ_API_KEY")
     if not key:
         raise RuntimeError("Set SUBQ_API_KEY in the environment")
-    return _http("GET", f"{API}/models", key)
+    result = _http("GET", f"{API}/models", key, trace=trace)
+    models = result.get("data") if isinstance(result, dict) else None
+    if not isinstance(models, list) or not all(
+        isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+        for model in models
+    ):
+        raise RuntimeError("SubQ response is missing a valid model list")
+    return result
 
 
-def decide(state, questions, model=DEFAULT_MODEL, api_key=None, timeout=60):
+def decide(state, questions, model=DEFAULT_MODEL, api_key=None, timeout=60, *, trace=False):
     _validate(state, questions)
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model must be a non-empty model ID")
@@ -130,44 +173,41 @@ def decide(state, questions, model=DEFAULT_MODEL, api_key=None, timeout=60):
         "model": model,
         "state": state,
         "questions": questions,
-    }, timeout)
+    }, timeout, trace=trace)
     answers = result.get("answers") if isinstance(result, dict) else None
     if not isinstance(answers, dict):
         raise RuntimeError("SubQ response is missing the answers object")
+    if answers.keys() != questions.keys():
+        raise RuntimeError("SubQ answer names do not match the request")
     for name, question in questions.items():
-        answer = answers.get(name)
-        if not isinstance(answer, dict) or answer.get("type") != question["type"]:
-            raise RuntimeError(f"SubQ response is missing a valid {name} answer")
+        answer = answers[name]
         kind = question["type"]
+        if not isinstance(answer, dict) or answer.get("type") != kind:
+            raise RuntimeError(f"SubQ response is missing a valid {name} answer")
         value = answer.get(kind)
-        if kind == "choice":
-            probabilities = answer.get("probabilities")
-            if (
-                value not in question["criteria"]
-                or not isinstance(probabilities, dict)
-                or set(probabilities) != set(question["criteria"])
-                or not all(_probability(p) for p in probabilities.values())
-                or not _probability(answer.get("confidence"))
-            ):
-                raise RuntimeError(f"SubQ returned an invalid choice answer for {name}")
-        if kind == "noul" and not _probability(value):
-            raise RuntimeError(f"SubQ returned an invalid noul answer for {name}")
-        if kind == "score":
-            if (
-                not isinstance(value, (int, float))
-                or isinstance(value, bool)
-                or not isinstance(answer.get("legend"), dict)
-                or not isinstance(answer.get("probabilities"), dict)
-                or not _probability(answer.get("confidence"))
-            ):
-                raise RuntimeError(f"SubQ returned an invalid score answer for {name}")
-    print("Model answers:")
-    for name, answer in answers.items():
-        kind = answer.get("type")
-        value = answer.get(kind)
-        confidence = answer.get("confidence")
-        suffix = f" (confidence {confidence:.2f})" if isinstance(confidence, (int, float)) else ""
-        print(f"{name}: {value}{suffix}")
+        if kind == "noul":
+            valid = _probability(value)
+        elif kind == "choice":
+            options = question["criteria"]
+            valid = (
+                isinstance(value, str)
+                and value in options
+                and _distribution(answer.get("probabilities"), options.keys())
+                and _probability(answer.get("confidence"))
+            )
+        else:
+            levels = question["criteria"]
+            legend = {str(index): label for index, label in enumerate(levels)}
+            valid = (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and 0 <= value <= len(levels) - 1
+                and answer.get("legend") == legend
+                and _distribution(answer.get("probabilities"), legend.keys())
+                and _probability(answer.get("confidence"))
+            )
+        if not valid:
+            raise RuntimeError(f"SubQ returned an invalid {kind} answer for {name}")
     return result
 
 
@@ -202,30 +242,44 @@ def main():
     state = parser.add_mutually_exclusive_group()
     state.add_argument("--state", help="Text state to evaluate")
     state.add_argument("--state-file", type=Path, help="UTF-8 text file containing the state")
-    state.add_argument("--state-json-file", type=Path, help="UTF-8 JSON file containing object/array state")
+    state.add_argument("--state-json-file", type=Path, help="UTF-8 JSON file containing string, object, or array state")
     parser.add_argument("--model", help=f"Override template model (default: {DEFAULT_MODEL})")
     parser.add_argument("--list-models", action="store_true", help="Print model IDs allowed by SUBQ_API_KEY")
+    parser.add_argument("--json", action="store_true", help="Write one API response object to stdout")
+    parser.add_argument("--trace", action="store_true", help="Trace payloads to stderr (may contain sensitive data)")
     args = parser.parse_args()
     try:
         if args.list_models:
-            list_models()
-            return 0
-        if not args.template or all(
-            value is None for value in (args.state, args.state_file, args.state_json_file)
-        ):
-            parser.error("--template and one of --state, --state-file, or --state-json-file are required")
-        template = json.loads(args.template.read_text(encoding="utf-8"))
-        if not isinstance(template, dict) or not isinstance(template.get("questions"), dict):
-            raise ValueError("template must contain a questions object")
-        if args.state is not None:
-            value = args.state
-        elif args.state_file is not None:
-            value = args.state_file.read_text(encoding="utf-8")
+            result = list_models(trace=args.trace)
         else:
-            value = json.loads(args.state_json_file.read_text(encoding="utf-8"))
-        decide(value, template["questions"], args.model or template.get("model", DEFAULT_MODEL))
+            if not args.template or all(
+                value is None for value in (args.state, args.state_file, args.state_json_file)
+            ):
+                parser.error("--template and one of --state, --state-file, or --state-json-file are required")
+            template = json.loads(args.template.read_text(encoding="utf-8"))
+            if not isinstance(template, dict) or not isinstance(template.get("questions"), dict):
+                raise ValueError("template must contain a questions object")
+            if args.state is not None:
+                value = args.state
+            elif args.state_file is not None:
+                value = args.state_file.read_text(encoding="utf-8")
+            else:
+                value = json.loads(args.state_json_file.read_text(encoding="utf-8"))
+            model = args.model if args.model is not None else template.get("model", DEFAULT_MODEL)
+            result = decide(value, template["questions"], model, trace=args.trace)
+        if args.json:
+            print(json.dumps(result))
+        elif args.list_models:
+            for model in result["data"]:
+                print(model["id"])
+        else:
+            print("Model answers:")
+            for name, answer in result["answers"].items():
+                confidence = answer.get("confidence")
+                suffix = f" (confidence {confidence:.2f})" if _probability(confidence) else ""
+                print(f"{name}: {answer[answer['type']]}{suffix}")
         return 0
-    except (OSError, json.JSONDecodeError, ValueError, RuntimeError) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 1
 
