@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("subq_snap", ROOT / "scripts/subq_snap.py")
@@ -112,6 +112,60 @@ def main():
             assert "422" in str(error) and KEY not in str(error)
         else:
             raise AssertionError("accepted HTTP 422")
+
+        # Local payload ceilings reject oversized requests before any network call.
+        calls_before = open_request.call_count
+        for oversized_state, questions, message in [
+            ("x" * (snap.MAX_STATE_BYTES + 1), mixed, "state exceeds"),
+            (state, {"q": {"type": "noul", "instructions": "x" * (snap.MAX_QUESTIONS_BYTES + 1)}}, "questions exceed"),
+            ("x" * (snap.MAX_STATE_BYTES - 1024), {"q": {"type": "noul", "instructions": "y" * 20_000}}, "request exceeds"),
+        ]:
+            try:
+                snap.decide(oversized_state, questions, api_key=KEY)
+            except ValueError as error:
+                assert message in str(error), error
+            else:
+                raise AssertionError(f"accepted oversized payload: {message}")
+        assert open_request.call_count == calls_before
+
+        too_many_options = {f"option_{i}": None for i in range(snap.MAX_CHOICE_OPTIONS + 1)}
+        try:
+            snap.decide(state, {"q": {"type": "choice", "instructions": "pick", "criteria": too_many_options}}, api_key=KEY)
+        except ValueError as error:
+            assert "2–2,500" in str(error)
+        else:
+            raise AssertionError("accepted too many choice options")
+
+        # Two-decimal rounded distributions are accepted within the rounding tolerance.
+        assert snap._distribution(
+            {"a": 0.56, "b": 0.23, "c": 0.2, "d": 0.0},
+            {"a": None, "b": None, "c": None, "d": None}.keys(),
+        )
+        assert not snap._distribution(
+            {"a": 0.56, "b": 0.23, "c": 0.2, "d": 0.0},
+            {"a": None, "b": None, "c": None}.keys(),
+        )
+
+        # Fractional Retry-After is honored; non-finite values fall back to backoff;
+        # transient connection failures retry.
+        assert snap._retry_delay("nan", 2) == 4
+        assert snap._retry_delay("inf", 2) == 4
+        open_request.side_effect = [
+            HTTPError(snap.API, 429, "rate limit", {"Retry-After": "1.5"}, response({})),
+            response(valid),
+        ]
+        with patch.object(snap.time, "sleep") as sleep:
+            assert snap.decide(state, mixed, api_key=KEY) == valid
+        assert [call.args[0] for call in sleep.call_args_list] == [1.5]
+
+        open_request.side_effect = [URLError("temporary"), response(valid)]
+        with patch.object(snap.time, "sleep") as sleep:
+            assert snap.decide(state, mixed, api_key=KEY) == valid
+        assert [call.args[0] for call in sleep.call_args_list] == [1]
+
+        with patch.object(snap, "decide", return_value=valid) as fake:
+            snap.ask_noul(state, "question?", api_key=KEY, timeout=7)
+        assert fake.call_args.args[4] == 7
 
     assert snap._NoRedirect().redirect_request(
         None, None, 302, "redirect", {}, "https://other.example"

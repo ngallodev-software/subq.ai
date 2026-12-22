@@ -20,14 +20,16 @@ python3 skills/subq-snap/scripts/subq_snap.py \
 
 For an installed skill, resolve `scripts/`, `templates/`, and `examples/` relative to this skill's directory. Edit a copy of the template to match the user's task. Use `--state` for inline text, `--state-file` for UTF-8 text, or `--state-json-file` for a JSON string, object, or array.
 
+The client enforces conservative local ceilings before calling the API: 64 KiB for `state`, 48 KiB for `questions`, and 64 KiB for the complete text request. Project only the relevant evidence rather than sending whole documents. Probability distributions are validated with a rounding-aware tolerance (0.005 per option) so API two-decimal rounding is not mistaken for a malformed answer.
+
 Both the client and templates default to `subq-snap-latest`, a moving alias. Use `--model subq-snap-1.3` when you need that exact version and the key has access. Use `--list-models` to check key access, including after a 403. Cross-check listed IDs against the current Models documentation before retrying, since a listed ID can be retired. If no current Snap ID is available, report the access issue. [Models](https://docs.subq.ai/using-the-api/models/)
 
-The Python module exposes `ask_noul(state, instructions, true_criteria=..., false_criteria=...)`, `ask_choice(state, instructions, criteria)`, `ask_score(state, instructions, criteria)`, and `decide(state, questions)`. They return the API response and are quiet by default.
+The Python module exposes `ask_noul(state, instructions, true_criteria=..., false_criteria=...)`, `ask_choice(state, instructions, criteria)`, `ask_score(state, instructions, criteria)`, and `decide(state, questions)`. They return the API response and are quiet by default. Convenience helpers accept `timeout` (default 60 seconds). The client retries HTTP 429/5xx and transient connection failures up to `MAX_RETRIES` and honors `Retry-After`, including fractional seconds; permanent 4xx responses are not retried.
 
 ## Choose the question type
 
 - **Noul** returns the probability of yes from 0 to 1. Describe the positive and negative cases with optional `criteria.true` and `criteria.false`. [Template](templates/noul.json)
-- **Choice** selects one of 2–10,000 named options in `criteria`, with option probabilities and confidence. Option descriptions can be text or null. [Template](templates/choice.json)
+- **Choice** selects one of 2–2,500 named options in `criteria` on current models, with option probabilities and confidence. Option descriptions can be text or null. [Template](templates/choice.json)
 - **Score** uses 2–10 ordered descriptions in `criteria`. It returns a numeric score on the zero-based scale, which can fall between levels, plus a legend, probabilities, and confidence. [Template](templates/score.json)
 
 Ask one narrow question per decision. Batch related questions over the same state to avoid resending it. Question names become keys under `answers`. Read the field matching the type. Keep deterministic rules in application code, choose decision thresholds from labeled data, and send uncertain or high-impact cases for human review.

@@ -7,7 +7,7 @@ import os
 import sys
 import time
 from email.utils import parsedate_to_datetime
-from math import isclose
+from math import isclose, isfinite
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -15,6 +15,10 @@ from pathlib import Path
 API = "https://api.subq.ai/v1"
 DEFAULT_MODEL = "subq-snap-latest"
 MAX_RETRIES = 2
+MAX_CHOICE_OPTIONS = 2_500
+MAX_STATE_BYTES = 64 * 1024
+MAX_QUESTIONS_BYTES = 48 * 1024
+MAX_REQUEST_BYTES = 64 * 1024
 
 
 def _validate_question(name, question):
@@ -37,8 +41,8 @@ def _validate_question(name, question):
         ):
             raise ValueError(f"{name}: noul criteria may contain true/false descriptions")
     elif kind == "choice":
-        if not isinstance(criteria, dict) or not 2 <= len(criteria) <= 10_000:
-            raise ValueError(f"{name}: choice criteria needs 2–10,000 named options")
+        if not isinstance(criteria, dict) or not 2 <= len(criteria) <= MAX_CHOICE_OPTIONS:
+            raise ValueError(f"{name}: choice criteria needs 2–{MAX_CHOICE_OPTIONS:,} named options")
         if not all(
             isinstance(k, str) and k and (v is None or isinstance(v, str))
             for k, v in criteria.items()
@@ -71,8 +75,35 @@ def _distribution(values, keys):
         isinstance(values, dict)
         and values.keys() == keys
         and all(_probability(value) for value in values.values())
-        and isclose(sum(values.values()), 1, abs_tol=0.001)
+        and isclose(
+            sum(values.values()),
+            1,
+            abs_tol=max(0.001, 0.005 * len(keys) + 1e-9),
+        )
     )
+
+
+def _json_bytes(value):
+    return len(json.dumps(value, allow_nan=False).encode())
+
+
+def _validate_payload_sizes(state, questions, model):
+    try:
+        state_bytes = _json_bytes(state)
+        questions_bytes = _json_bytes(questions)
+        request_bytes = _json_bytes({
+            "model": model,
+            "state": state,
+            "questions": questions,
+        })
+    except (TypeError, ValueError, RecursionError) as error:
+        raise ValueError("state and questions must contain JSON-compatible values") from error
+    if state_bytes > MAX_STATE_BYTES:
+        raise ValueError(f"state exceeds {MAX_STATE_BYTES} bytes; project the relevant evidence")
+    if questions_bytes > MAX_QUESTIONS_BYTES:
+        raise ValueError(f"questions exceed {MAX_QUESTIONS_BYTES} bytes; simplify the question criteria")
+    if request_bytes > MAX_REQUEST_BYTES:
+        raise ValueError(f"request exceeds {MAX_REQUEST_BYTES} bytes; project state and questions to fit")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -87,13 +118,16 @@ def _trace_json(label, value, api_key):
 
 def _retry_delay(retry_after, attempt):
     if retry_after:
+        text = str(retry_after).strip()
         try:
-            delay = int(retry_after)
+            delay = float(text)
         except ValueError:
             try:
-                delay = parsedate_to_datetime(retry_after).timestamp() - time.time()
+                delay = parsedate_to_datetime(text).timestamp() - time.time()
             except (ValueError, OverflowError, OSError):
                 return 2**attempt
+        if not isfinite(delay):
+            return 2**attempt
         return min(max(delay, 0), 30)
     return 2**attempt
 
@@ -140,6 +174,15 @@ def _http(method, url, api_key, payload=None, timeout=60, *, trace=False):
             }.get(error.code, "request failed")
             raise RuntimeError(f"SubQ HTTP {error.code}: {hint}") from None
         except urllib.error.URLError as error:
+            if attempt < MAX_RETRIES:
+                delay = _retry_delay(None, attempt)
+                if trace:
+                    print(
+                        f"Connection failed ({type(error.reason).__name__}), retrying in {delay:g}s",
+                        file=sys.stderr,
+                    )
+                time.sleep(delay)
+                continue
             raise RuntimeError(f"SubQ connection failed ({type(error.reason).__name__})") from None
         except (ValueError, RecursionError):
             raise RuntimeError("SubQ returned an invalid JSON response") from None
@@ -166,6 +209,7 @@ def decide(state, questions, model=DEFAULT_MODEL, api_key=None, timeout=60, *, t
     _validate(state, questions)
     if not isinstance(model, str) or not model.strip():
         raise ValueError("model must be a non-empty model ID")
+    _validate_payload_sizes(state, questions, model)
     key = api_key or os.environ.get("SUBQ_API_KEY")
     if not key:
         raise RuntimeError("Set SUBQ_API_KEY in the environment")
@@ -213,27 +257,27 @@ def decide(state, questions, model=DEFAULT_MODEL, api_key=None, timeout=60, *, t
 
 def ask_noul(
     state, instructions, *, name="decision", true_criteria=None,
-    false_criteria=None, model=DEFAULT_MODEL, api_key=None,
+    false_criteria=None, model=DEFAULT_MODEL, api_key=None, timeout=60,
 ):
     criteria = {k: v for k, v in (("true", true_criteria), ("false", false_criteria)) if v is not None}
     question = {"type": "noul", "instructions": instructions}
     if criteria:
         question["criteria"] = criteria
-    return decide(state, {name: question}, model, api_key)
+    return decide(state, {name: question}, model, api_key, timeout)
 
 
 def ask_choice(
-    state, instructions, criteria, *, name="decision", model=DEFAULT_MODEL, api_key=None,
+    state, instructions, criteria, *, name="decision", model=DEFAULT_MODEL, api_key=None, timeout=60,
 ):
     question = {"type": "choice", "instructions": instructions, "criteria": criteria}
-    return decide(state, {name: question}, model, api_key)
+    return decide(state, {name: question}, model, api_key, timeout)
 
 
 def ask_score(
-    state, instructions, criteria, *, name="decision", model=DEFAULT_MODEL, api_key=None,
+    state, instructions, criteria, *, name="decision", model=DEFAULT_MODEL, api_key=None, timeout=60,
 ):
     question = {"type": "score", "instructions": instructions, "criteria": criteria}
-    return decide(state, {name: question}, model, api_key)
+    return decide(state, {name: question}, model, api_key, timeout)
 
 
 def main():
@@ -244,6 +288,8 @@ def main():
     state.add_argument("--state-file", type=Path, help="UTF-8 text file containing the state")
     state.add_argument("--state-json-file", type=Path, help="UTF-8 JSON file containing string, object, or array state")
     parser.add_argument("--model", help=f"Override template model (default: {DEFAULT_MODEL})")
+    parser.add_argument("--timeout", type=float, default=60, metavar="SECONDS",
+                        help="HTTP timeout in seconds (default: 60)")
     parser.add_argument("--list-models", action="store_true", help="Print model IDs allowed by SUBQ_API_KEY")
     parser.add_argument("--json", action="store_true", help="Write one API response object to stdout")
     parser.add_argument("--trace", action="store_true", help="Trace payloads to stderr (may contain sensitive data)")
@@ -266,7 +312,13 @@ def main():
             else:
                 value = json.loads(args.state_json_file.read_text(encoding="utf-8"))
             model = args.model if args.model is not None else template.get("model", DEFAULT_MODEL)
-            result = decide(value, template["questions"], model, trace=args.trace)
+            result = decide(
+                value,
+                template["questions"],
+                model,
+                timeout=args.timeout,
+                trace=args.trace,
+            )
         if args.json:
             print(json.dumps(result))
         elif args.list_models:
